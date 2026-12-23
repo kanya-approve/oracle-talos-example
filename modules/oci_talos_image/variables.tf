@@ -9,8 +9,8 @@ variable "images_bucket" {
   type        = string
 }
 
-variable "image_file" {
-  description = "Absolute path to the Oracle image archive to upload."
+variable "image_url" {
+  description = "Talos Image Factory URL of the Oracle qcow2 disk image."
   nullable    = false
   type        = string
 }

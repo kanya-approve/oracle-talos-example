@@ -16,11 +16,8 @@ machine_configuration = {
 }
 talosconfig = outputs["talosconfig"]["value"]
 
-dir_path = Path.home() / ".talos"
-config_file_path = dir_path / "config"
-
-dir_path.mkdir(parents=True, exist_ok=True)
-config_file_path.write_text(talosconfig)
+Path("talosconfig").write_text(talosconfig)
+subprocess.run(["talosctl", "config", "merge", "talosconfig"], check=True)
 
 lines = talosconfig.splitlines()
 first_endpoint = None
@@ -36,6 +33,8 @@ if first_endpoint is None:
 subprocess.run(
     [
         "talosctl",
+        "--talosconfig",
+        "talosconfig",
         "kubeconfig",
         "--force",
         "-n",
@@ -43,8 +42,6 @@ subprocess.run(
     ],
     check=True,
 )
-
-Path("talosconfig").write_text(talosconfig)
 
 with open("controlplane.yaml", "w") as f:
     f.write(machine_configuration["controlplane"])

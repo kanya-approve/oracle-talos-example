@@ -3,6 +3,10 @@ output "controlplane_machine_configuration" {
   value     = data.talos_machine_configuration.controlplane.machine_configuration
 }
 
+output "disk_image_url" {
+  value = data.talos_image_factory_urls.this.urls.disk_image
+}
+
 output "kubeconfig" {
   sensitive = true
   value     = talos_cluster_kubeconfig.this.kubernetes_client_configuration

@@ -21,7 +21,6 @@ variable "controlplane_node_ips" {
 }
 
 variable "kubernetes_version" {
-  default     = "1.35.3"
   description = "The version of Kubernetes to use for the cluster."
   type        = string
 
@@ -34,7 +33,6 @@ variable "kubernetes_version" {
 variable "talos_version" {
   description = "The version of Talos to use for the cluster."
   type        = string
-  default     = "v1.12.6"
 
   validation {
     condition     = can(regex("^v[0-9]+\\.[0-9]+\\.[0-9]+$", var.talos_version))

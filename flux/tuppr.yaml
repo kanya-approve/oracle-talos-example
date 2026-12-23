@@ -1,0 +1,45 @@
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: tuppr
+  namespace: kube-system
+spec:
+  interval: 24h
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    semver: ">=0.5.16"
+  url: oci://ghcr.io/home-operations/charts/tuppr
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: tuppr
+  namespace: kube-system
+spec:
+  chartRef:
+    kind: OCIRepository
+    name: tuppr
+  install:
+    crds: Create
+  interval: 1h
+  upgrade:
+    crds: CreateReplace
+---
+# Separate, so it can retry until the tuppr CRDs exist.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: talos-upgrades
+  namespace: flux-system
+spec:
+  interval: 1h
+  path: infrastructure/talos-upgrades
+  prune: true
+  retryInterval: 1m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  timeout: 5m

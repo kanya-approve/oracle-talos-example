@@ -1,68 +1,94 @@
 locals {
-  all_node_patch = yamlencode({
-    cluster = {
-      allowSchedulingOnControlPlanes = true
-    }
-
-    machine = {
-      certSANs = var.cluster_endpoints
-
-      features = {
-        hostDNS = {
-          enabled              = true
-          forwardKubeDNSToHost = true
-          resolveMemberNames   = true
-        }
-
-        kubePrism = {
-          enabled = true
-          port    = 7445
-        }
+  all_node_patches = [for patch in [
+    { machine = { certSANs = var.cluster_endpoints } },
+    # Any link document turns off default DHCP.
+    {
+      apiVersion = "v1alpha1"
+      kind       = "DHCPv4Config"
+      name       = "eth0"
+    },
+    {
+      apiVersion = "v1alpha1"
+      kind       = "DummyLinkConfig"
+      name       = "dummy0"
+      addresses  = [{ address = "169.254.2.53/32" }]
+    },
+    {
+      apiVersion                  = "v1alpha1"
+      kind                        = "KubeSpanConfig"
+      advertiseKubernetesNetworks = false
+      allowDownPeerBypass         = true
+      enabled                     = true
+    },
+    {
+      apiVersion = "v1alpha1"
+      kind       = "ResolverConfig"
+      hostDNS = {
+        enabled              = true
+        forwardKubeDNSToHost = true
+        resolveMemberNames   = true
       }
-
-      install = {
-        image = data.talos_image_factory_urls.this.urls.installer
-      }
-
-      kubelet = {
-        registerWithFQDN = false
-      }
-
-      network = {
-        interfaces = [
-          {
-            addresses = ["169.254.2.53/32"]
-            interface = "dummy0"
-          }
-        ]
-
-        kubespan = {
-          advertiseKubernetesNetworks = false
-          allowDownPeerBypass         = true
-          enabled                     = true
-        }
-
-        nameservers = [
-          "100.100.100.100",
-          "1.1.1.1",
-        ]
-      }
-
-      sysctls = {
+      nameservers = [
+        { address = "100.100.100.100" },
+        { address = "1.1.1.1" },
+      ]
+    },
+    # Oracle's metadata service holds this config, keys included, so pods must not reach it.
+    {
+      apiVersion = "v1alpha1"
+      kind       = "RoutingRuleConfig"
+      name       = "1000"
+      action     = "prohibit"
+      dst        = "169.254.169.254/32"
+      src        = "10.244.0.0/16"
+    },
+    {
+      apiVersion = "v1alpha1"
+      kind       = "SysctlConfig"
+      params = {
         "net.core.rmem_max"                = "2500000"
         "net.core.wmem_max"                = "2500000"
         "net.ipv4.conf.all.src_valid_mark" = "1"
       }
-
-      time = {
+    },
+    {
+      apiVersion = "v1alpha1"
+      kind       = "TimeSyncConfig"
+      ntp = {
         servers = [
           "169.254.169.123",
           "169.254.169.254",
-          "time.cloudflare.com"
+          "time.cloudflare.com",
         ]
       }
-    }
-  })
+    },
+    # Any patch to this document drops the generated disk match, and an unset wipe means true.
+    {
+      apiVersion = "v1alpha1"
+      kind       = "UnattendedInstallConfig"
+      installer  = { image = data.talos_image_factory_urls.this.urls.installer }
+      provisioning = {
+        diskSelector = { match = "disk.dev_path == \"/dev/sda\"" }
+        wipe         = false
+      }
+    },
+  ] : yamlencode(patch)]
+
+  controlplane_patches = [for patch in [
+    # Allow workloads on control planes.
+    {
+      apiVersion = "v1alpha1"
+      kind       = "KubeNodeConfig"
+      taints     = { "$patch" = "delete" }
+    },
+    # tuppr needs os:admin, the Talos cloud controller manager os:reader.
+    {
+      apiVersion                  = "v1alpha1"
+      kind                        = "KubeTalosAPIAccessConfig"
+      allowedKubernetesNamespaces = ["kube-system"]
+      allowedRoles                = ["os:admin", "os:reader"]
+    },
+  ] : yamlencode(patch)]
 }
 
 data "talos_image_factory_extensions_versions" "this" {
@@ -103,7 +129,7 @@ data "talos_client_configuration" "this" {
 data "talos_machine_configuration" "controlplane" {
   cluster_endpoint   = "https://${var.cluster_endpoints[0]}:6443"
   cluster_name       = var.cluster_name
-  config_patches     = concat([local.all_node_patch], var.config_patches)
+  config_patches     = concat(local.all_node_patches, local.controlplane_patches, var.config_patches)
   docs               = false
   examples           = false
   kubernetes_version = var.kubernetes_version
@@ -121,7 +147,7 @@ resource "talos_machine_bootstrap" "controlplane" {
 data "talos_machine_configuration" "worker" {
   cluster_endpoint   = "https://${var.cluster_endpoints[0]}:6443"
   cluster_name       = var.cluster_name
-  config_patches     = concat([local.all_node_patch], var.config_patches)
+  config_patches     = concat(local.all_node_patches, var.config_patches)
   docs               = false
   examples           = false
   kubernetes_version = var.kubernetes_version

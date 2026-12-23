@@ -13,18 +13,21 @@ module "oci_vcn" {
   create_service_gateway        = true
   internet_gateway_display_name = var.internet_gateway_display_name
   nat_gateway_display_name      = var.nat_gateway_display_name
+  tenancy_id                    = var.tenancy_ocid
   vcn_name                      = var.vcn_name
 
   subnets = {
     public = {
-      cidr_block = "10.0.0.0/24"
-      name       = var.public_subnet_name
-      type       = "public"
+      cidr_block                = "10.0.0.0/24"
+      name                      = var.public_subnet_name
+      prohibit_internet_ingress = false
+      type                      = "public"
     }
     private = {
-      cidr_block = "10.0.1.0/24"
-      name       = var.private_subnet_name
-      type       = "private"
+      cidr_block                = "10.0.1.0/24"
+      name                      = var.private_subnet_name
+      prohibit_internet_ingress = true
+      type                      = "private"
     }
   }
 }
@@ -87,16 +90,6 @@ resource "oci_core_default_security_list" "default_security_list" {
       min = 51820
     }
   }
-
-  ingress_security_rules {
-    protocol = 17
-    source   = "0.0.0.0/0"
-
-    udp_options {
-      max = 51871
-      min = 51871
-    }
-  }
 }
 
 module "oci_talos_image" {
@@ -104,7 +97,7 @@ module "oci_talos_image" {
 
   compartment_id = oci_identity_compartment.compartment.id
   images_bucket  = var.talos_images_bucket
-  image_file     = abspath("${path.root}/${var.talos_image_file}")
+  image_url      = module.talos.disk_image_url
   talos_version  = var.talos_image_version
 }
 
@@ -123,7 +116,9 @@ module "talos" {
     oci_network_load_balancer_network_load_balancer.talos_nlb.ip_addresses[0]["ip_address"],
   ])
   controlplane_node_ips = module.oci_talos.controlplane_node_ips
+  kubernetes_version    = var.kubernetes_version
   talos_extensions      = var.talos_extensions
+  talos_version         = "v${var.talos_image_version}"
   worker_node_ips       = module.oci_talos.worker_node_ips
 }
 
@@ -155,118 +150,13 @@ resource "github_repository_deploy_key" "this" {
   title      = "FluxCD"
 }
 
-provider "helm" {
-  kubernetes = {
-    client_certificate     = base64decode(module.talos.kubeconfig.client_certificate)
-    client_key             = base64decode(module.talos.kubeconfig.client_key)
-    cluster_ca_certificate = base64decode(module.talos.kubeconfig.ca_certificate)
-    host                   = module.talos.kubeconfig.host
+# Older versions installed Cilium. Leave it running on those clusters; new ones use Talos's Flannel.
+removed {
+  from = helm_release.cilium
+
+  lifecycle {
+    destroy = false
   }
-}
-
-resource "helm_release" "cilium" {
-  chart        = "cilium"
-  force_update = true
-  name         = "cilium"
-  namespace    = "kube-system"
-  timeout      = 600
-  repository   = "https://helm.cilium.io"
-  version      = "1.18.8"
-
-  set = [
-    {
-      name  = "bandwidthManager.enabled"
-      value = true
-    },
-    {
-      name  = "bpf.datapathMode"
-      value = "netkit"
-    },
-    {
-      name  = "bpf.hostLegacyRouting"
-      value = true
-    },
-    {
-      name  = "bpf.masquerade"
-      value = true
-    },
-    {
-      name  = "bpf.tproxy"
-      value = false
-    },
-    {
-      name  = "bpfClockProbe"
-      value = true
-    },
-    {
-      name  = "cgroup.autoMount.enabled"
-      value = false
-    },
-    {
-      name  = "cgroup.hostRoot"
-      value = "/sys/fs/cgroup"
-    },
-    {
-      name  = "envoy.enabled"
-      value = false
-    },
-    {
-      name  = "hubble.relay.enabled"
-      value = true
-    },
-    {
-      name  = "hubble.ui.enabled"
-      value = true
-    },
-    {
-      name  = "ipam.mode"
-      value = "kubernetes"
-    },
-    {
-      name  = "ipv4NativeRoutingCIDR"
-      value = "10.244.0.0/16"
-    },
-    {
-      name  = "k8sNetworkPolicy.enabled"
-      value = false
-    },
-    {
-      name  = "k8sServiceHost"
-      value = "localhost"
-    },
-    {
-      name  = "k8sServicePort"
-      value = "7445"
-    },
-    {
-      name  = "kubeProxyReplacement"
-      value = true
-    },
-    {
-      name  = "l7Proxy"
-      value = false
-    },
-    {
-      name  = "operator.prometheus.enabled"
-      value = true
-    },
-    {
-      name  = "rollOutCiliumPods"
-      value = true
-    },
-    {
-      name  = "routingMode"
-      value = "native"
-    },
-    {
-      name  = "securityContext.capabilities.ciliumAgent"
-      value = "{CHOWN,KILL,NET_ADMIN,NET_RAW,IPC_LOCK,SYS_ADMIN,SYS_RESOURCE,DAC_OVERRIDE,FOWNER,SETGID,SETUID}"
-    },
-    {
-      name  = "securityContext.capabilities.cleanCiliumState"
-      value = "{NET_ADMIN,SYS_ADMIN,SYS_RESOURCE}"
-    },
-  ]
 }
 
 provider "flux" {
@@ -290,26 +180,36 @@ resource "flux_bootstrap_git" "talos_cluster" {
   interval       = "5m"
   network_policy = false
   path           = var.flux_repository_path
+}
 
-  provisioner "local-exec" {
-    command = <<EOT
-      curl -sL https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.34.0/kubeseal-0.34.0-linux-amd64.tar.gz | tar -xz
-    EOT
+# Older versions committed this file. Leave it in the Flux repository.
+removed {
+  from = github_repository_file.sealed_secret_cert
+
+  lifecycle {
+    destroy = false
   }
 }
 
-module "sealed_secret_cert" {
-  source = "matti/resource/shell"
-
-  command    = "kubeseal --fetch-cert --controller-name=sealed-secrets-controller --controller-namespace=flux-system"
+# Terraform only seeds these files. From then on they are changed in the Flux repository.
+resource "github_repository_file" "flux_seed" {
+  for_each = {
+    "${var.flux_repository_path}/tuppr.yaml"                          = file("${path.module}/flux/tuppr.yaml")
+    "${var.flux_repository_path}/talos-cloud-controller-manager.yaml" = file("${path.module}/flux/talos-cloud-controller-manager.yaml")
+    "infrastructure/talos-upgrades/upgrades.yaml" = templatefile("${path.module}/flux/upgrades.yaml.tftpl", {
+      kubernetes_version = var.kubernetes_version
+      talos_version      = var.talos_image_version
+    })
+  }
   depends_on = [flux_bootstrap_git.talos_cluster]
-}
 
-resource "github_repository_file" "sealed_secret_cert" {
-  branch              = "main"
-  commit_message      = "Add Sealed Secrets public certificate"
-  content             = base64encode(module.sealed_secret_cert.stdout)
-  file                = "${var.flux_repository_path}/pub-sealed-secrets.pem"
-  overwrite_on_create = true
-  repository          = data.github_repository.this.name
+  branch         = "main"
+  commit_message = "Add ${basename(each.key)}"
+  content        = each.value
+  file           = each.key
+  repository     = data.github_repository.this.name
+
+  lifecycle {
+    ignore_changes = all
+  }
 }

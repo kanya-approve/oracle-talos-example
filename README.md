@@ -1,8 +1,8 @@
 # Oracle Cloud Talos Example
 
-This repository provisions an opinionated Talos Kubernetes cluster on Oracle Cloud Infrastructure (OCI) with Terraform. The current flow is built around a custom Oracle-compatible Talos image, Terraform Cloud remote runs, a public OCI Network Load Balancer for the Kubernetes and Talos APIs, Cilium installed by Helm, and Flux bootstrapped into a separate GitHub repository.
+This repository provisions an opinionated Talos Kubernetes cluster on Oracle Cloud Infrastructure (OCI) with Terraform. The current flow is built around a custom Oracle-compatible Talos image, Terraform Cloud remote runs, a public OCI Network Load Balancer for the Kubernetes and Talos APIs, and Flux bootstrapped into a separate GitHub repository.
 
-The repository has changed meaningfully from the older "manually create a bucket and upload an image" workflow. Terraform now creates the bucket, uploads the image archive, imports the custom image, creates the compute instances, bootstraps Talos, installs Cilium, creates a GitHub deploy key for Flux, bootstraps Flux into a second repository, and currently commits the Sealed Secrets public certificate into that Flux repository as the default secret-management bootstrap.
+The repository has changed meaningfully from the older "manually create a bucket and upload an image" workflow. Terraform now creates the bucket, downloads the Talos image from Image Factory, uploads it, imports the custom image, creates the compute instances, bootstraps Talos, creates a GitHub deploy key for Flux, and bootstraps Flux into a second repository. Managing secrets in the cluster is up to you.
 
 ## What This Repository Currently Creates
 
@@ -22,17 +22,14 @@ The repository has changed meaningfully from the older "manually create a bucket
   - exposes TCP `6443`
   - exposes TCP `50000-50001`
   - exposes UDP `51820`
-  - exposes UDP `51871`
 - An Object Storage bucket for Talos image archives.
-- An uploaded `oracle-arm64.oci` object in that bucket.
+- An uploaded Talos image archive (`talos-<id>-oracle-arm64.oci`) in that bucket.
 - An imported custom OCI image named `Talos ARM64`.
 - One public OCI Network Load Balancer named `talos-nlb`.
 - One Talos control plane instance and one Talos worker instance in the private subnet.
 - Talos bootstrap, Talos client config generation, and Kubernetes client config generation.
-- A Helm-installed Cilium deployment with Hubble Relay and Hubble UI enabled.
 - A GitHub deploy key for Flux.
 - A Flux bootstrap into a second GitHub repository.
-- By default, a committed `pub-sealed-secrets.pem` file in the Flux repository path.
 
 ## Current Topology And Defaults
 
@@ -52,9 +49,9 @@ These defaults matter when deciding whether the repository matches what you want
   - the OCI network load balancer IP
 - The default Flux repository name is `fleet-infra`.
 - The default Flux repository path is `clusters/talos-cluster`.
-- The default root Talos image version metadata is `1.12.6`.
+- The default root Talos image version metadata is `1.14.9`.
 - The default Talos extension list exposed at the root is `["crun"]`.
-- The Talos module itself currently defaults to Talos `v1.12.6` and Kubernetes `1.35.3`.
+- New clusters start on Talos `1.14.9` (`talos_image_version`) and Kubernetes `1.37.4` (`kubernetes_version`). After that, Flux owns both versions. See [Upgrading Running Nodes](#upgrading-running-nodes).
 
 ## Technologies Used: What And Why
 
@@ -78,7 +75,7 @@ Why this repository uses it:
 
 What it is:
 
-- The infrastructure-as-code tool that defines and applies the OCI, GitHub, Flux, Helm, and Talos resources.
+- The infrastructure-as-code tool that defines and applies the OCI, GitHub, Flux, and Talos resources.
 
 Why this repository uses it:
 
@@ -120,20 +117,8 @@ What it is:
 
 Why this repository uses it:
 
-- OCI needs a custom image archive in the right format, and the repository's `build_oracle_image.py` flow starts from the final Talos Image Factory page URL.
-- The Terraform Talos module also uses the Talos Image Factory provider data sources to resolve extension-aware installer images.
+- OCI has no official Talos image. The Terraform Talos module asks Image Factory for the Oracle disk image and the matching installer, both built from `talos_image_version` and `talos_extensions`.
 - This gives you control over the Talos version and system extensions instead of hard-coding a single immutable image forever.
-
-### `qemu-img`
-
-What it is:
-
-- The disk conversion tool used by `build_oracle_image.py`.
-
-Why this repository uses it:
-
-- The helper script downloads a Talos raw disk image and converts it into the `qcow2` format expected by Oracle's BYOI import workflow.
-- Without it, the repository cannot produce the `oracle-arm64.oci` archive that Terraform uploads to OCI Object Storage.
 
 ### GitHub
 
@@ -159,43 +144,6 @@ Why this repository uses it:
 - Terraform gets the cluster to a usable state, then Flux takes over continuous reconciliation from `flux_repository_path`.
 - Once that GitOps loop is in place, the declarative workflow is usually simpler to manage than continuing to rely on ad hoc manual cluster changes.
 - Flux continuously reconciles the cluster against the desired state in Git, which reduces drift and makes ongoing management more predictable.
-- This repository also writes the Sealed Secrets public certificate into the Flux repository so secrets workflows can build on that bootstrap.
-
-### Helm
-
-What it is:
-
-- The Kubernetes package manager used here through the Terraform Helm provider.
-
-Why this repository uses it:
-
-- The repository installs Cilium directly during Terraform apply.
-- Using the Helm provider keeps that bootstrap step inside the same workflow as cluster creation instead of requiring a separate manual install step.
-
-### Cilium
-
-What it is:
-
-- The Kubernetes CNI and networking layer this repository installs into the cluster.
-
-Why this repository uses it:
-
-- Kubernetes needs a CNI before the cluster is fully useful.
-- The current configuration enables features such as kube-proxy replacement, Hubble Relay, and Hubble UI.
-- Installing it immediately after Talos bootstrap gives the cluster a working networking stack as part of the same provisioning flow.
-
-### Sealed Secrets / `kubeseal` (Current Default, Not Mandatory)
-
-What it is:
-
-- The Bitnami Sealed Secrets tooling for encrypting Kubernetes secrets so they can live safely in Git.
-
-Why this repository uses it:
-
-- The current Terraform workflow fetches the Sealed Secrets public certificate and commits it into the Flux repository.
-- That gives downstream GitOps workflows a starting point for managing encrypted secrets in Git instead of handling raw secret manifests.
-- This is an opinionated default, not a hard requirement for the overall platform design.
-- If you prefer an external secret store, a cloud secret manager integration, SOPS, Vault, External Secrets Operator, or another approach, you can replace this part of the workflow with the secret-management model you prefer.
 
 ### `talosctl`
 
@@ -206,7 +154,7 @@ What it is:
 Why this repository uses it:
 
 - It is the primary operational interface for this cluster because the nodes are not managed over SSH.
-- `get_talos_files.py` writes `~/.talos/config` and then uses `talosctl kubeconfig` to make local Kubernetes access work.
+- `get_talos_files.py` merges the cluster into `~/.talos/config` and then uses `talosctl kubeconfig` to make local Kubernetes access work.
 
 ### `kubectl`
 
@@ -222,31 +170,11 @@ Why this repository uses it:
 
 These are the main places where the current repository behavior differs from what a quick read might otherwise imply.
 
-### 1. `talos_image_version` And The Talos Module Version Are Not The Same Setting
+### 1. `talos_image_version` And `talos_extensions` Only Affect New Nodes
 
-The root variable `talos_image_version` controls the version metadata used when Terraform imports the uploaded OCI image. That value is consumed by the OCI image import module.
+They choose the imported OCI image, the generated machine configuration, and the starting versions in the seeded `upgrades.yaml`. Changing them imports a new image, but running nodes stay as they are. See [Upgrading Running Nodes](#upgrading-running-nodes).
 
-The Talos machine configuration module uses its own `talos_version` default, which currently lives in `modules/talos/variables.tf` and defaults to `v1.12.6`. That version is not currently exposed as a root variable. The defaults currently align, but they are still separate settings. If you build a different Talos OCI image later, update the module's Talos version too so the imported boot image and the generated Talos installer/machine configs stay aligned.
-
-### 2. `talos_extensions` Should Match What You Selected In Talos Image Factory
-
-The OCI image you build with `build_oracle_image.py` comes from the final Talos Image Factory page URL you pass to the script.
-
-Separately, the Terraform Talos module uses `talos_extensions` to generate a Talos Image Factory schematic and installer image URL. If your Terraform `talos_extensions` value does not match the extensions you used when building the OCI image, you will have drift between the image you boot and the installer image Talos is told to use.
-
-### 3. `get_talos_files.py` Requires Outputs That Are Currently Commented Out
-
-The helper script `get_talos_files.py` reads:
-
-- `controlplane_machine_configuration`
-- `worker_machine_configuration`
-- `talosconfig`
-
-from `terraform output -json`.
-
-However, the root outputs in `outputs.tf` are currently commented out. As the repository stands today, you must uncomment those outputs before `python get_talos_files.py` will work.
-
-### 4. `cluster_domain_endpoint` Changes Which Endpoint `get_talos_files.py` Uses
+### 2. `cluster_domain_endpoint` Changes Which Endpoint `get_talos_files.py` Uses
 
 The Talos module puts `cluster_domain_endpoint` first in the endpoint list when you set it. `get_talos_files.py` then reads the first endpoint from `talosconfig` and runs:
 
@@ -256,21 +184,7 @@ talosctl kubeconfig --force -n <first-endpoint>
 
 That means if you set `cluster_domain_endpoint`, your DNS must already resolve that host to the OCI load balancer before you run the helper script locally.
 
-### 5. `personal_ip` Is Intended To Be An IPv4 Address, But Its Validation Is Currently Inconsistent
-
-`main.tf` appends `/32` to `var.personal_ip`, so the practical intent is still "enter a raw IPv4 address like `203.0.113.10`". The current validation block in `variables.tf` does not perfectly reflect that intent. Treat the variable as "plain public IPv4 address only" even though the validation text and regex are currently out of sync.
-
-### 6. Remote Terraform Cloud Runs Need Access To The Image Archive In The Repository Working Directory
-
-The OCI image upload resource reads the local file path in `talos_image_file`, which defaults to:
-
-```text
-build/oracle-image/oracle-arm64.oci
-```
-
-In a Terraform Cloud remote run, that file has to exist in the uploaded working directory for the run. In practice, that means your VCS-connected workspace must have access to the built `.oci` archive at that path, or you need to change how you execute Terraform.
-
-### 7. The Flux Repository Must Already Exist
+### 3. The Flux Repository Must Already Exist
 
 Terraform looks up `flux_repository_name` as an existing GitHub repository and then bootstraps Flux into it. The repository is not created by this Terraform configuration. Create it first.
 
@@ -278,12 +192,13 @@ Terraform looks up `flux_repository_name` as an existing GitHub repository and t
 
 These are the files that matter most when you are changing behavior:
 
-- `main.tf`: root orchestration, OCI networking, NLB, Talos, Cilium, Flux, GitHub, and Sealed Secrets certificate flow.
-- `variables.tf`: root variables, including OCI auth, image archive path, Talos extensions, and Flux repository settings.
-- `outputs.tf`: currently commented root outputs that `get_talos_files.py` expects.
-- `build_oracle_image.py`: converts a Talos Image Factory Oracle image into the `oracle-arm64.oci` archive OCI expects for BYOI import.
+- `main.tf`: root orchestration, OCI networking, NLB, Talos, Flux, and GitHub.
+- `variables.tf`: root variables, including OCI auth, Talos version and extensions, and Flux repository settings.
+- `outputs.tf`: root outputs that `get_talos_files.py` expects.
+- `flux/`: tuppr and Talos cloud controller manager manifests that Terraform seeds once into the Flux repository.
+- `adopt_existing_nodes.py`: one-time state edit for clusters created before user data was recorded.
 - `get_talos_files.py`: reads Terraform outputs and writes local Talos and machine configuration files.
-- `modules/oci_talos_image`: bucket creation, image upload, and OCI custom image import.
+- `modules/oci_talos_image`: bucket creation, Talos image download and upload, and OCI custom image import.
 - `modules/oci_talos`: compute instances, load balancer listeners and backends.
 - `modules/talos`: Talos machine config generation, image factory schematic resolution, bootstrap, and kubeconfig generation.
 
@@ -298,22 +213,12 @@ These are the files that matter most when you are changing behavior:
 - [Python](https://www.python.org/downloads)
 - [Talos CLI](https://www.talos.dev/latest/talos-guides/install/talosctl)
 - [Terraform CLI](https://developer.hashicorp.com/terraform/install)
-- `qemu-img`: required by `build_oracle_image.py` to convert the Talos raw image into Oracle's required `qcow2` format.
-- `curl` and `tar`: useful if you ever run Terraform locally, because the current Flux bootstrap flow executes shell commands that download and unpack `kubeseal`.
 
-No separate decompression tool is required for the default image-build workflow because `build_oracle_image.py` uses Python's built-in `gzip` support.
+Terraform downloads and uploads the Talos image with `sh`, `curl`, and `tar`. Terraform Cloud has them. If you run Terraform locally, you need them too.
 
 ### Preserved Older Recommendations That Are Now Optional
 
-- [7-Zip](https://www.7-zip.org/download.html): not required for the current default build flow, but still useful if you want to inspect or manipulate archives manually, especially on Windows.
 - [GitHub Desktop](https://github.com/apps/desktop): optional convenience tool if you prefer not to clone and commit from the terminal.
-- [Kubeseal](https://github.com/bitnami-labs/sealed-secrets): only needed if you want to keep using the current Sealed Secrets-based secret flow instead of replacing it with another secret-management approach.
-
-### Getting `qemu-img`
-
-- macOS: install QEMU with Homebrew using `brew install qemu`, or with MacPorts using `sudo port install qemu`.
-- Linux: install the package that provides `qemu-img`. Common options are `apt-get install qemu-utils` on Debian/Ubuntu, `dnf install qemu-img` on Fedora, `pacman -S qemu` on Arch, and `zypper install qemu` on SUSE.
-- Windows: first install [Chocolatey](https://chocolatey.org/install), then install `qemu-img` from [the qemu-img package](https://community.chocolatey.org/packages/qemu-img).
 
 ## Optional Kubernetes UI
 
@@ -336,7 +241,7 @@ No separate decompression tool is required for the default image-build workflow 
    - On GitHub, click `Use this template`, create a new repository under your account or organization, and choose a name you will recognize later in Terraform Cloud.
    - If you prefer not to use the template workflow, you can also create a new empty repository and copy the files in manually, but the template path is simpler.
 3. Clone the repository locally.
-   - Clone your new repository to your workstation so you can edit files, generate the image archive, and run helper commands later.
+   - Clone your new repository to your workstation so you can edit files and run helper commands later.
    - Example:
 
      ```bash
@@ -348,77 +253,23 @@ No separate decompression tool is required for the default image-build workflow 
 4. Decide what bucket name Terraform should create for the Talos image archive.
    - This repository now creates the Oracle Object Storage bucket for you during `terraform apply`.
    - Pick a globally unique bucket name and set it as `talos_images_bucket`.
-   - Terraform will create that bucket in the compartment it creates, upload `oracle-arm64.oci` into it, and then import the custom Oracle image from that object.
-5. Decide what Talos version and extension set you want to run before building the image.
-   - This matters because the repository currently has multiple places where Talos version and extension data show up.
-   - Keep these aligned:
-     - the version you select in Talos Image Factory
-     - the version encoded into the built OCI image archive
-     - `talos_image_version` at the root
-     - the Talos module version in `modules/talos/variables.tf`
-     - `talos_extensions`
-   - If you choose additional extensions in Talos Image Factory, plan to update `talos_extensions` from its default value of `["crun"]`.
-6. Generate the Oracle-compatible Talos image.
-   - Open [Talos Image Factory](https://factory.talos.dev/?target=cloud).
-   - Under `Choose Talos Linux Version`, select the version you want to run.
-   - On the next page, under `Cloud`, choose `Oracle Cloud`.
-   - On the next page, set `Machine Architecture` to `arm64`.
-   - On the `System Extensions` page, review the full list and select every extension you know you need.
-   - If you are unsure, select `crun` at minimum.
-   - `crun` is the current default in this repository.
-   - On the `Customization` page, leave the bootloader set to `auto` unless you intentionally know you need something else.
-   - Once you reach the final Image Factory page, copy the page URL from your browser. It will look something like this:
-
-     ```bash
-     https://factory.talos.dev/?arch=arm64&bootloader=auto&cmdline-set=true&extensions=-&extensions=siderolabs%2Fcrun&platform=oracle&target=cloud&version=1.12.6
-     ```
-
-   - Run the helper script in this repository with that final page URL:
-
-     ```bash
-     python build_oracle_image.py "https://factory.talos.dev/?arch=arm64&bootloader=auto&cmdline-set=true&extensions=-&extensions=siderolabs%2Fcrun&platform=oracle&target=cloud&version=1.12.6"
-     ```
-
-   - The helper script will:
-     - fetch the final Talos Image Factory HTML page
-     - extract the `Disk Image` URL from the page
-     - change that URL from `oracle-arm64.qcow2` to `oracle-arm64.raw.gz`
-     - derive `operatingSystemVersion` from the version in the URL
-     - download the raw Talos image archive
-     - create `image_metadata.json`
-     - decompress the raw image
-     - convert the raw image to `oracle-arm64.qcow2`
-     - package everything into `oracle-arm64.oci`
-   - By default, the generated files are written to `build/oracle-image/`.
-   - After packaging finishes, the script automatically deletes the downloaded and intermediate files, leaving only the final `oracle-arm64.oci` archive.
-   - If you want to keep the intermediate files for debugging, run the script with `--keep-intermediates`.
-   - Terraform defaults to reading `build/oracle-image/oracle-arm64.oci` from `talos_image_file`.
-   - If you want to keep the file somewhere else, set `talos_image_file` to that relative path instead.
-7. Make sure the repository configuration matches the image you just built.
-   - Set or override `talos_image_version` so it matches the Talos version you selected in Talos Image Factory.
-   - Set or override `talos_extensions` so it matches the official extension names you selected in Talos Image Factory.
-   - If you changed Talos versions, also update the default `talos_version` in `modules/talos/variables.tf` because the root module does not currently expose that setting.
-8. Decide how Terraform Cloud will access the image archive.
-   - During `terraform apply`, this repo will:
-     - create the Object Storage bucket named by `talos_images_bucket`
-     - upload the local `.oci` file referenced by `talos_image_file`
-     - create the OCI custom image from that uploaded object
-   - The object name in OCI is currently fixed to `oracle-arm64.oci` even if your local source file has a different filename.
-   - If you are using Terraform Cloud remote runs, the archive has to be available in the uploaded working directory for the run.
-   - The repository does not currently ignore `build/oracle-image/`, so decide deliberately whether you want to commit the archive, store it another way, or use a different execution model.
-9. [Create an Oracle API key](https://cloud.oracle.com/identity/domains/my-profile/api-keys).
+   - Terraform will create that bucket in the compartment it creates, upload the Talos image into it, and then import the custom Oracle image from that object.
+5. Decide what Talos version and extensions new nodes should start with.
+   - Set `talos_image_version` and `talos_extensions` if the defaults do not suit you. The [Talos extensions repository](https://github.com/siderolabs/extensions) lists the official extensions.
+   - Terraform gets the matching image from Image Factory and uploads it to Oracle during the apply. There is nothing to build yourself.
+6. [Create an Oracle API key](https://cloud.oracle.com/identity/domains/my-profile/api-keys).
    - Terraform uses the OCI provider, which authenticates with an Oracle API key instead of your interactive browser session.
    - Open your Oracle profile, find the API key section, and begin creating a new key pair.
-10. Click `Add API Key`.
+7. Click `Add API Key`.
     - Oracle will guide you through generating a new private key and public key association for your user account.
     - Use a fresh API key dedicated to automation if possible. That makes it easier to rotate or revoke later.
-11. Click `Add` after downloading the private key.
+8. Click `Add` after downloading the private key.
     - Save the downloaded private key somewhere safe on your local machine.
     - Do not commit this file into git. You will only use its contents to populate a sensitive Terraform Cloud variable.
-12. For the new API key, click the three-dot menu and then `View configuration file`.
+9. For the new API key, click the three-dot menu and then `View configuration file`.
     - Oracle will show you a config snippet with the exact values Terraform needs.
     - This usually includes `user`, `fingerprint`, `tenancy`, `region`, and the expected `key_file` path.
-13. Copy and note the values from that configuration file.
+10. Copy and note the values from that configuration file.
     - You will use these values directly when creating Terraform Cloud variables.
     - Keep the keys and values exactly as shown.
     - Example of the values you care about:
@@ -430,48 +281,48 @@ No separate decompression tool is required for the default image-build workflow 
       user=ocid1.user.oc1...
       ```
 
-14. [Sign up for Terraform Cloud](https://app.terraform.io).
+11. [Sign up for Terraform Cloud](https://app.terraform.io).
     - This repository is written around Terraform Cloud remote runs.
     - After signing in, create or choose the organization where you want this workspace to live.
-15. Create a VCS project in Terraform Cloud and note the project name.
+12. Create a VCS project in Terraform Cloud and note the project name.
     - A project is just a logical container for one or more workspaces.
     - Give it a clear name such as `oracle-talos` so the purpose remains obvious later.
-16. Create a workspace in Terraform Cloud under that project and note the workspace name.
-    - Connect the workspace to the GitHub repository you created in step 2.
+13. Create a workspace in Terraform Cloud under that project and note the workspace name.
+    - Connect the workspace to the GitHub repository you created in step -1.
     - Choose the branch you want Terraform Cloud to track, usually `main`.
     - The workspace name and project name are both needed later when you create `backend.tf`.
-17. [Create a classic GitHub personal access token with repo access](https://github.com/settings/tokens/new) and note the value.
+14. [Create a classic GitHub personal access token with repo access](https://github.com/settings/tokens/new) and note the value.
     - This repository interacts with a separate Flux repository through the GitHub provider, so Terraform needs a token with permission to read and modify repositories.
     - A classic token with `repo` scope is the simplest option for this setup.
     - Save the token value immediately. GitHub only shows it once.
-18. [Create a new repository named `fleet-infra` from this template](https://github.com/new?template_name=oracle-talos-flux-example&template_owner=kanya-approve&name=fleet-infra).
+15. [Create a new repository named `fleet-infra` from this template](https://github.com/new?template_name=oracle-talos-flux-example&template_owner=kanya-approve&name=fleet-infra).
     - This repository is used by Flux and is separate from the Terraform repository you are editing now.
     - The default variable `flux_repository_name` in this repo is `fleet-infra`, so using that same name avoids extra configuration.
     - If you choose a different name, update the Terraform variable `flux_repository_name` accordingly.
     - Terraform expects the repository to already exist before apply.
-19. In the Terraform Cloud workspace, create a Terraform variable named `cluster_domain_endpoint`.
+16. In the Terraform Cloud workspace, create a Terraform variable named `cluster_domain_endpoint`.
     - Use your DNS name if you already have one pointed at the cluster API endpoint.
     - If you do not have a domain name, leave it empty and Terraform will fall back to using the Oracle network load balancer IP.
     - Enter only the hostname or FQDN, not `https://` and not a port.
     - If you set this, make sure DNS is working before you run `get_talos_files.py`, because the helper script will use the first endpoint from `talosconfig`.
     - **Important**: The load balancer IP and control plane instance are not created until `terraform apply` completes. If you are using a custom domain, you cannot set the DNS A record until after the first apply finishes and you know the load balancer IP. Plan for a two-phase workflow: run the initial apply without `cluster_domain_endpoint` set (or with a placeholder), retrieve the load balancer IP from the Terraform outputs or OCI console, set the A record, then set `cluster_domain_endpoint` and re-apply.
-20. Create a Terraform variable named `fingerprint`.
-    - Set it to the value after `fingerprint=` from step 13.
+17. Create a Terraform variable named `fingerprint`.
+    - Set it to the value after `fingerprint=` from step 10.
     - This is required by the OCI provider in `provider.tf`.
-21. Create a Terraform variable named `region`.
-    - Set it to the value after `region=` from step 13, for example `us-ashburn-1`.
+18. Create a Terraform variable named `region`.
+    - Set it to the value after `region=` from step 10, for example `us-ashburn-1`.
     - This must match the region where your Oracle resources and bucket live.
-22. Create a Terraform variable named `tenancy_ocid`.
-    - Set it to the value after `tenancy=` from step 13.
+19. Create a Terraform variable named `tenancy_ocid`.
+    - Set it to the value after `tenancy=` from step 10.
     - The variable name in this repo is `tenancy_ocid`, not just `tenancy`.
-23. Create a Terraform variable named `user_ocid`.
-    - Set it to the value after `user=` from step 13.
+20. Create a Terraform variable named `user_ocid`.
+    - Set it to the value after `user=` from step 10.
     - This identifies the Oracle user associated with the API key you created.
-24. Create a Terraform variable named `talos_images_bucket`.
+21. Create a Terraform variable named `talos_images_bucket`.
     - Set it to the exact bucket name you picked in step 4.
     - Terraform will create the bucket and use it to store the uploaded image archive before importing the OCI image.
-25. Create a sensitive Terraform variable named `private_key`.
-    - Set it to the base64-encoded contents of the private key file you downloaded in step 11.
+22. Create a sensitive Terraform variable named `private_key`.
+    - Set it to the base64-encoded contents of the private key file you downloaded in step 8.
     - The OCI provider in `provider.tf` decodes this value with `base64decode(...)`.
     - Example command on GNU `base64` systems:
 
@@ -485,40 +336,41 @@ No separate decompression tool is required for the default image-build workflow 
       base64 path/to/oci_api_key.pem | tr -d '\n'
       ```
 
-26. Create a sensitive Terraform variable named `personal_ip`.
+23. Create a sensitive Terraform variable named `personal_ip`.
     - Set it to your public IPv4 address, for example `203.0.113.10`.
     - The security-list rule in `main.tf` appends `/32`, so enter only the IPv4 address itself.
-    - Be aware that the current validation block in `variables.tf` is inconsistent with the runtime use of the variable. The intended input is still a plain IPv4 address.
-27. Create a sensitive environment variable named `GITHUB_TOKEN`.
+24. Create a sensitive environment variable named `GITHUB_TOKEN`.
     - In Terraform Cloud, make this an environment variable rather than a Terraform input variable.
-    - Set it to the GitHub personal access token from step 17.
+    - Set it to the GitHub personal access token from step 14.
     - This is used by the GitHub provider to create the Flux deploy key and interact with the Flux repository.
-28. Optionally create Terraform variables for the newer configurable image and Flux settings.
-    - `talos_image_file`
-      - default: `build/oracle-image/oracle-arm64.oci`
-      - set this if your generated `.oci` archive lives somewhere else in the repository
+25. Create a Terraform variable named `existing_nodes_adopted` and set it to `true`.
+    - For a new cluster there is nothing else to do.
+    - If the cluster was created from an older version of this repository, follow [Existing Clusters](#existing-clusters) first.
+26. Optionally create Terraform variables for the newer configurable image and Flux settings.
     - `talos_image_version`
-      - default: `1.12.6`
-      - set this so OCI image metadata matches the Talos image you built
+      - default: `1.14.9`
+      - the Talos version new nodes start on
+    - `kubernetes_version`
+      - default: `1.37.4`
+      - the Kubernetes version the cluster starts on
     - `talos_extensions`
       - default: `["crun"]`
-      - set this to the exact list of official extension names you selected in Talos Image Factory
+      - the official Talos extensions new nodes start with
     - `flux_repository_path`
       - default: `clusters/talos-cluster`
       - set this if you want Flux bootstrapped somewhere else inside the Flux repository
     - `ad_number`
       - default: `1`
       - change this if Oracle capacity for `VM.Standard.A1.Flex` is only available in another availability domain for your region
-29. Start a Terraform Cloud run.
-    - Only queue the apply once all variables from steps 20–28 are set **and** the `oracle-arm64.oci` archive is available in the repository working directory at the path expected by `talos_image_file`. If the archive is missing the run will fail when Terraform tries to upload it to OCI Object Storage.
+27. Start a Terraform Cloud run.
+    - Only queue the apply once all variables from steps 17–26 are set.
     - Queue a plan and apply from the Terraform Cloud workspace.
-    - During the run, Terraform will create OCI networking, the compartment, the bucket, the uploaded image object, the custom image, the load balancer, the Talos instances, Talos configuration, Cilium, and the supporting GitHub/Flux material.
+    - During the run, Terraform will create OCI networking, the compartment, the bucket, the uploaded image object, the custom image, the load balancer, the Talos instances, Talos configuration, and the supporting GitHub/Flux material.
     - The first run can take a while because Oracle image import and instance provisioning are not instant.
-    - The Cilium install step is particularly slow. The Helm release timeout has been set to 10 minutes to account for the time it takes for the cluster networking layer to converge after Talos bootstrap. Expect a noticeable pause at this point in the apply output.
-    - The Flux bootstrap and all subsequent GitOps steps happen inside this same apply run. They cannot proceed until all infrastructure — networking, compute instances, Talos bootstrap, and Cilium — is fully created. Terraform enforces this through resource dependencies, but it means the entire apply must complete successfully before anything in steps 30 and onward will work.
-30. In your local repository folder, create a `backend.tf` file with the contents below.
+    - The Flux bootstrap and all subsequent GitOps steps happen inside this same apply run. They cannot proceed until all infrastructure — networking, compute instances, and Talos bootstrap — is fully created. Terraform enforces this through resource dependencies, but it means the entire apply must complete successfully before anything in steps 28 and onward will work.
+28. In your local repository folder, create a `backend.tf` file with the contents below.
     - This tells your local Terraform CLI how to talk to the same Terraform Cloud workspace you just used remotely.
-    - Replace the placeholders with your Terraform Cloud organization, project, and workspace names from steps 15 and 16.
+    - Replace the placeholders with your Terraform Cloud organization, project, and workspace names from steps 12 and 16.
 
     ```hcl
     terraform {
@@ -533,7 +385,7 @@ No separate decompression tool is required for the default image-build workflow 
     }
     ```
 
-31. Authenticate your local Terraform CLI to Terraform Cloud.
+29. Authenticate your local Terraform CLI to Terraform Cloud.
     - Run:
 
       ```bash
@@ -541,14 +393,7 @@ No separate decompression tool is required for the default image-build workflow 
       ```
 
     - Complete the browser-based login flow so `terraform output -json` can read from the remote workspace later.
-32. Uncomment the root outputs in `outputs.tf` before running the helper script.
-    - `get_talos_files.py` expects these outputs to exist:
-      - `controlplane_machine_configuration`
-      - `worker_machine_configuration`
-      - `talosconfig`
-    - Right now they are commented out in `outputs.tf`.
-    - Remove the leading `#` characters from the output blocks or otherwise restore equivalent outputs before continuing.
-33. In your repository folder, run `python get_talos_files.py`.
+30. In your repository folder, run `python get_talos_files.py`.
     - This helper script runs `terraform output -json`.
     - It extracts:
       - the rendered Talos control plane machine configuration
@@ -561,11 +406,10 @@ No separate decompression tool is required for the default image-build workflow 
       - `./worker.yaml`
     - It also runs `talosctl kubeconfig --force -n <first-endpoint>` so that `kubectl` can talk to the new cluster.
     - Before running the script, make sure:
-      - your local checkout contains the `backend.tf` file from step 30
+      - your local checkout contains the `backend.tf` file from step 28
       - you are authenticated to Terraform Cloud in your local CLI
-      - the outputs in `outputs.tf` are enabled
       - `terraform`, `python`, and `talosctl` are installed
-34. Verify cluster access.
+31. Verify cluster access.
     - Examples:
 
       ```bash
@@ -586,13 +430,14 @@ The README steps above cover the important ones, but this section is useful when
 - `tenancy_ocid`: OCI tenancy OCID.
 - `user_ocid`: OCI user OCID.
 - `talos_images_bucket`: bucket name Terraform will create and use for image import.
-- `personal_ip`: intended to be your public IPv4 address.
+- `personal_ip`: your public IPv4 address.
+- `existing_nodes_adopted`: must be `true`. See [Existing Clusters](#existing-clusters) if the cluster is not new.
 
 ### Optional But Operationally Important
 
 - `cluster_domain_endpoint`: hostname for the cluster API, if you already have DNS set up.
-- `talos_image_file`: relative path to the `.oci` archive Terraform uploads.
-- `talos_image_version`: version metadata used for OCI custom image import.
+- `talos_image_version`: Talos version new nodes start on.
+- `kubernetes_version`: Kubernetes version new clusters start on.
 - `talos_extensions`: extension list for the Talos Image Factory schematic in the Terraform Talos module.
 - `flux_repository_name`: existing GitHub repository used for Flux.
 - `flux_repository_path`: path inside the Flux repository where bootstrap content is written.
@@ -602,16 +447,58 @@ The README steps above cover the important ones, but this section is useful when
 
 These are currently inside modules, not exposed at the root:
 
-- Talos cluster version default: `modules/talos/variables.tf`
-- Kubernetes version default: `modules/talos/variables.tf`
 - Cluster name default: `modules/talos/variables.tf`
 - Node counts and shapes: `modules/oci_talos/main.tf`
+
+## Upgrading Running Nodes
+
+User data creates a node and is never applied again. Terraform ignores later changes to a node's user data and image, so changing `talos_image_version`, `talos_extensions`, or a machine config patch does not touch or replace running nodes.
+
+Talos and Kubernetes upgrades go through Flux instead. During the first apply, Terraform seeds three files into the Flux repository and then ignores them:
+
+- `<flux_repository_path>/tuppr.yaml`: installs [tuppr](https://tuppr.home-operations.com/), the upgrade controller.
+- `<flux_repository_path>/talos-cloud-controller-manager.yaml`: installs the [Talos cloud controller manager](https://github.com/siderolabs/talos-cloud-controller-manager), which adds cloud metadata to nodes and removes nodes whose instance is gone.
+- `infrastructure/talos-upgrades/upgrades.yaml`: the Talos and Kubernetes versions the cluster should run.
+
+To upgrade, change a version in `upgrades.yaml` and push. Move one Talos minor version at a time.
+
+Good to know:
+
+- tuppr only changes the Talos and Kubernetes versions. Flux cannot change other machine config, such as sysctls or KubeSpan. For that, use `talosctl patch machineconfig`, or replace the node.
+- To rebuild a node from the current user data, run `terraform apply -replace='module.oci_talos.null_resource.creation["worker"]' -replace='module.oci_talos.module.worker_instance_group.oci_core_instance.instance[0]'`. Both are needed: the first holds the user data and image the node was created with. This erases the node's disk. Replacing the only control plane node destroys the cluster state.
+- Pods in `kube-system` can get Talos `os:admin` (tuppr) and `os:reader` (cloud controller manager) access, so anyone who can create Talos service accounts or read secrets there can control the nodes.
+
+### Existing Clusters
+
+Clusters created from an older version need these steps once, **before** the first apply of this version. Without step 3, Terraform replaces the nodes and destroys the cluster. Terraform refuses to plan until you set `existing_nodes_adopted`, so do not set it before step 4.
+
+1. Set `talos_image_version` and `kubernetes_version` to the versions the cluster runs now. Terraform seeds `upgrades.yaml` from them, and tuppr acts on that file.
+2. Give tuppr and the cloud controller manager access to the Talos API, because new user data does not reach running nodes:
+
+   ```bash
+   talosctl patch machineconfig -n <controlplane-ip> --patch '{"machine":{"features":{"kubernetesTalosAPIAccess":{"enabled":true,"allowedRoles":["os:admin","os:reader"],"allowedKubernetesNamespaces":["kube-system"]}}}}'
+   ```
+
+3. Record the running nodes in the Terraform state. This needs the `backend.tf` from step 28 and `terraform init`. The script saves the old state to `before-adopt.tfstate` first.
+
+   ```bash
+   python adopt_existing_nodes.py
+   ```
+
+4. Set the Terraform variable `existing_nodes_adopted` to `true` and read the plan. No instance, subnet, VCN, or load balancer may be replaced or destroyed. If one is, do not apply. The custom image and its uploaded archive are replaced, which is expected and does not touch running nodes.
+
+Older versions also installed Cilium. Terraform stops managing it but leaves it running. Upgrade it with Helm or a Flux `HelmRelease`, and check that it supports a Kubernetes version before you upgrade to it.
+
+The generated machine config needs Talos 1.14 or later, so upgrade the cluster to 1.14 through Flux before you replace a node.
+
+New nodes block pods from Oracle's metadata service, which serves the node's machine config and its keys. Once an older cluster runs Talos 1.14, add the same block to each node:
+
+```bash
+talosctl patch machineconfig -n <node-ip> --patch '{"apiVersion":"v1alpha1","kind":"RoutingRuleConfig","name":"1000","action":"prohibit","dst":"169.254.169.254/32","src":"10.244.0.0/16"}'
+```
 
 ## Post-Apply Notes
 
 - Because the cluster is currently only one control plane and one worker, plan maintenance carefully.
 - Because control plane scheduling is enabled, workloads may run on the control plane node.
 - Because the nodes are in a private subnet and no SSH keys are configured, your normal operational path is through the Talos API, the Kubernetes API, and the OCI console, not SSH.
-- Flux bootstrap writes into `flux_repository_path`, and the Sealed Secrets public certificate is committed there as `pub-sealed-secrets.pem`.
-- That Sealed Secrets bootstrap is only the current default. You can replace it with an external secret store or another secret-management workflow if that better fits your environment.
-- If you change the image version or extensions later, keep the image build inputs, `talos_image_version`, `talos_extensions`, and the Talos module version in sync.

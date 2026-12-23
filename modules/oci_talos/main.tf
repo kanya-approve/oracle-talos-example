@@ -42,6 +42,24 @@ resource "oci_network_load_balancer_listener" "controlplane_talos" {
   protocol                 = "TCP"
 }
 
+# Keeps the image and user data each node was created with, so later changes never reach running nodes.
+# Not terraform_data: its output would print the user data, which holds the cluster keys, in plans.
+resource "null_resource" "creation" {
+  for_each = {
+    controlplane = var.controlplane_user_data
+    worker       = var.worker_user_data
+  }
+
+  triggers = {
+    image_id  = var.arm64_image_id
+    user_data = base64encode(each.value)
+  }
+
+  lifecycle {
+    ignore_changes = [triggers]
+  }
+}
+
 module "controlplane_instance_group" {
   source = "oracle-terraform-modules/compute-instance/oci"
 
@@ -53,10 +71,10 @@ module "controlplane_instance_group" {
   instance_flex_ocpus         = 2
   instance_flex_memory_in_gbs = 12
   shape                       = "VM.Standard.A1.Flex"
-  source_ocid                 = var.arm64_image_id
+  source_ocid                 = null_resource.creation["controlplane"].triggers.image_id
   ssh_public_keys             = ""
   subnet_ocids                = [var.subnet_id]
-  user_data                   = base64encode(var.controlplane_user_data)
+  user_data                   = null_resource.creation["controlplane"].triggers.user_data
 
   cloud_agent_plugins = {
     "autonomous_linux" : "DISABLED",
@@ -84,10 +102,10 @@ module "worker_instance_group" {
   instance_flex_ocpus         = 2
   instance_flex_memory_in_gbs = 12
   shape                       = "VM.Standard.A1.Flex"
-  source_ocid                 = var.arm64_image_id
+  source_ocid                 = null_resource.creation["worker"].triggers.image_id
   ssh_public_keys             = ""
   subnet_ocids                = [var.subnet_id]
-  user_data                   = base64encode(var.worker_user_data)
+  user_data                   = null_resource.creation["worker"].triggers.user_data
 
   cloud_agent_plugins = {
     "autonomous_linux" : "DISABLED",
