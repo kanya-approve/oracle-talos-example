@@ -496,6 +496,12 @@ New nodes block pods from Oracle's metadata service, which serves the node's mac
 talosctl patch machineconfig -n <node-ip> --patch '{"apiVersion":"v1alpha1","kind":"RoutingRuleConfig","name":"1000","action":"prohibit","dst":"169.254.169.254/32","src":"10.244.0.0/16"}'
 ```
 
+New clusters also exempt the `apps` and `storage` namespaces from Talos's pod security rules, because OpenEBS needs privileged pods to create volumes. On an older cluster running Talos 1.14, add this to each control plane node:
+
+```bash
+talosctl patch machineconfig -n <controlplane-ip> --patch '{"apiVersion":"v1alpha1","kind":"KubeAdmissionControlConfig","name":"PodSecurity","configuration":{"exemptions":{"namespaces":["apps","storage"]}}}'
+```
+
 ## Post-Apply Notes
 
 - Because the cluster is currently only one control plane and one worker, plan maintenance carefully.

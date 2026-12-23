@@ -80,6 +80,12 @@ locals {
       kind       = "KubeNodeConfig"
       taints     = { "$patch" = "delete" }
     },
+    {
+      apiVersion    = "v1alpha1"
+      kind          = "KubeAdmissionControlConfig"
+      name          = "PodSecurity"
+      configuration = { exemptions = { namespaces = ["apps", "storage"] } }
+    },
     # For tuppr.
     {
       apiVersion                  = "v1alpha1"
