@@ -39,7 +39,6 @@ resource "oci_objectstorage_bucket" "images_bucket" {
   storage_tier   = "Standard"
 }
 
-# Temporary upload link, so the upload needs no Oracle CLI.
 resource "oci_objectstorage_preauthrequest" "upload" {
   access_type  = "ObjectWrite"
   bucket       = oci_objectstorage_bucket.images_bucket.name

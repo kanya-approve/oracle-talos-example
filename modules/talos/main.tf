@@ -75,18 +75,17 @@ locals {
   ] : yamlencode(patch)]
 
   controlplane_patches = [for patch in [
-    # Allow workloads on control planes.
     {
       apiVersion = "v1alpha1"
       kind       = "KubeNodeConfig"
       taints     = { "$patch" = "delete" }
     },
-    # tuppr needs os:admin, the Talos cloud controller manager os:reader.
+    # For tuppr.
     {
       apiVersion                  = "v1alpha1"
       kind                        = "KubeTalosAPIAccessConfig"
       allowedKubernetesNamespaces = ["kube-system"]
-      allowedRoles                = ["os:admin", "os:reader"]
+      allowedRoles                = ["os:admin"]
     },
   ] : yamlencode(patch)]
 }

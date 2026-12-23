@@ -195,7 +195,7 @@ These are the files that matter most when you are changing behavior:
 - `main.tf`: root orchestration, OCI networking, NLB, Talos, Flux, and GitHub.
 - `variables.tf`: root variables, including OCI auth, Talos version and extensions, and Flux repository settings.
 - `outputs.tf`: root outputs that `get_talos_files.py` expects.
-- `flux/`: tuppr and Talos cloud controller manager manifests that Terraform seeds once into the Flux repository.
+- `flux/`: tuppr manifests that Terraform seeds once into the Flux repository.
 - `adopt_existing_nodes.py`: one-time state edit for clusters created before user data was recorded.
 - `get_talos_files.py`: reads Terraform outputs and writes local Talos and machine configuration files.
 - `modules/oci_talos_image`: bucket creation, Talos image download and upload, and OCI custom image import.
@@ -454,10 +454,9 @@ These are currently inside modules, not exposed at the root:
 
 User data creates a node and is never applied again. Terraform ignores later changes to a node's user data and image, so changing `talos_image_version`, `talos_extensions`, or a machine config patch does not touch or replace running nodes.
 
-Talos and Kubernetes upgrades go through Flux instead. During the first apply, Terraform seeds three files into the Flux repository and then ignores them:
+Talos and Kubernetes upgrades go through Flux instead. During the first apply, Terraform seeds two files into the Flux repository and then ignores them:
 
 - `<flux_repository_path>/tuppr.yaml`: installs [tuppr](https://tuppr.home-operations.com/), the upgrade controller.
-- `<flux_repository_path>/talos-cloud-controller-manager.yaml`: installs the [Talos cloud controller manager](https://github.com/siderolabs/talos-cloud-controller-manager), which adds cloud metadata to nodes and removes nodes whose instance is gone.
 - `infrastructure/talos-upgrades/upgrades.yaml`: the Talos and Kubernetes versions the cluster should run.
 
 To upgrade, change a version in `upgrades.yaml` and push. Move one Talos minor version at a time.
@@ -466,17 +465,17 @@ Good to know:
 
 - tuppr only changes the Talos and Kubernetes versions. Flux cannot change other machine config, such as sysctls or KubeSpan. For that, use `talosctl patch machineconfig`, or replace the node.
 - To rebuild a node from the current user data, run `terraform apply -replace='module.oci_talos.null_resource.creation["worker"]' -replace='module.oci_talos.module.worker_instance_group.oci_core_instance.instance[0]'`. Both are needed: the first holds the user data and image the node was created with. This erases the node's disk. Replacing the only control plane node destroys the cluster state.
-- Pods in `kube-system` can get Talos `os:admin` (tuppr) and `os:reader` (cloud controller manager) access, so anyone who can create Talos service accounts or read secrets there can control the nodes.
+- Pods in `kube-system` can get Talos `os:admin` access, which tuppr needs, so anyone who can create Talos service accounts or read secrets there can control the nodes.
 
 ### Existing Clusters
 
 Clusters created from an older version need these steps once, **before** the first apply of this version. Without step 3, Terraform replaces the nodes and destroys the cluster. Terraform refuses to plan until you set `existing_nodes_adopted`, so do not set it before step 4.
 
 1. Set `talos_image_version` and `kubernetes_version` to the versions the cluster runs now. Terraform seeds `upgrades.yaml` from them, and tuppr acts on that file.
-2. Give tuppr and the cloud controller manager access to the Talos API, because new user data does not reach running nodes:
+2. Give tuppr access to the Talos API, because new user data does not reach running nodes:
 
    ```bash
-   talosctl patch machineconfig -n <controlplane-ip> --patch '{"machine":{"features":{"kubernetesTalosAPIAccess":{"enabled":true,"allowedRoles":["os:admin","os:reader"],"allowedKubernetesNamespaces":["kube-system"]}}}}'
+   talosctl patch machineconfig -n <controlplane-ip> --patch '{"machine":{"features":{"kubernetesTalosAPIAccess":{"enabled":true,"allowedRoles":["os:admin"],"allowedKubernetesNamespaces":["kube-system"]}}}}'
    ```
 
 3. Record the running nodes in the Terraform state. This needs the `backend.tf` from step 28 and `terraform init`. The script saves the old state to `before-adopt.tfstate` first.

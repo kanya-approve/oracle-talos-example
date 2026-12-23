@@ -191,11 +191,9 @@ removed {
   }
 }
 
-# Terraform only seeds these files. From then on they are changed in the Flux repository.
 resource "github_repository_file" "flux_seed" {
   for_each = {
-    "${var.flux_repository_path}/tuppr.yaml"                          = file("${path.module}/flux/tuppr.yaml")
-    "${var.flux_repository_path}/talos-cloud-controller-manager.yaml" = file("${path.module}/flux/talos-cloud-controller-manager.yaml")
+    "${var.flux_repository_path}/tuppr.yaml" = file("${path.module}/flux/tuppr.yaml")
     "infrastructure/talos-upgrades/upgrades.yaml" = templatefile("${path.module}/flux/upgrades.yaml.tftpl", {
       kubernetes_version = var.kubernetes_version
       talos_version      = var.talos_image_version
